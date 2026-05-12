@@ -637,12 +637,23 @@ int main(void)
 
 	int ret = alif_ble_enable(NULL);
 
-	if (ret) {
+	/*
+	 * -EALREADY indicates a warm restart: the BLE host stack state in
+	 * __noinit memory survived the reset, so alif_ble_enable() re-created
+	 * the host thread without re-running the full init. This is the
+	 * expected path after a soft reset (e.g. PTS-driven reset between
+	 * test iterations). Treat it as success, same as le_periph_pm.
+	 */
+	if (ret && ret != -EALREADY) {
 		LOG_ERR("Failed to enable bluetooth, err %d", ret);
 		return ret;
 	}
 
-	LOG_DBG("BLE enabled");
+	if (ret == -EALREADY) {
+		LOG_INF("BLE warm restart (host stack state retained)");
+	} else {
+		LOG_DBG("BLE enabled");
+	}
 
 	if (ble_stack_configure(GAP_ROLE_LE_PERIPHERAL)) {
 		return -1;
