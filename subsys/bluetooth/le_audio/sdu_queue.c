@@ -63,6 +63,32 @@ int sdu_queue_delete(struct sdu_queue *queue)
 		return -EINVAL;
 	}
 
+	/*
+	 * The embedded k_mem_slab and k_msgq objects have no kernel-level
+	 * destroy API. Raw-freeing the containing struct while the slab still
+	 * has outstanding blocks, or while threads are parked on its wait_q,
+	 * turns the slab metadata into a dangling reference. Once the heap
+	 * recycles the memory, any callback (ISO datapath ISR, audio
+	 * encoder/decoder thread) that touches the slab walks corrupted
+	 * pointers and bus-faults.
+	 *
+	 * Callers MUST ensure:
+	 *   1. The ISO datapath bound to this queue is unbound and its
+	 *      transfer-complete callback is quiesced (see iso_datapath_*).
+	 *   2. The producer/consumer threads for this queue have exited or
+	 *      will no longer reference it.
+	 *
+	 * The assertions below turn a silent use-after-free into an
+	 * immediate, debuggable panic.
+	 */
+	__ASSERT(queue->slab.info.num_used == 0,
+		 "SDU slab leak: %u block(s) still outstanding at delete",
+		 queue->slab.info.num_used);
+	__ASSERT(sys_dlist_is_empty(&queue->slab.wait_q.waitq),
+		 "Thread(s) still parked on SDU slab wait_q at delete");
+	__ASSERT(sys_dlist_is_empty(&queue->msgq.wait_q.waitq),
+		 "Thread(s) still parked on SDU msgq wait_q at delete");
+
 	free(queue);
 	return 0;
 }

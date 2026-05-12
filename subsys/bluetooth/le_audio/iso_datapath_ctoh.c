@@ -396,6 +396,15 @@ int iso_datapath_ctoh_delete(struct iso_datapath_ctoh *const datapath)
 		return -EINVAL;
 	}
 
+	/*
+	 * Set stop BEFORE unbind so that any transfer-complete callback that
+	 * fires while we are tearing down bails out instead of calling
+	 * recv_next_sdu(), which would touch datapath->sdu_queue->slab after
+	 * the SDU queue has been freed by the caller.
+	 */
+	datapath->stop = true;
+	datapath->awaiting_buffer = false;
+
 	iso_datapath_ctoh_unbind(datapath);
 	free(datapath);
 

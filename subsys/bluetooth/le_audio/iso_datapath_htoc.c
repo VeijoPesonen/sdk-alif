@@ -84,6 +84,12 @@ struct iso_datapath_htoc {
 	uint16_t last_sdu_seq;
 	bool timing_master_channel;
 	bool awaiting_sdu;
+	/*
+	 * Set by iso_datapath_htoc_delete() before unbind so a callback
+	 * that fires during teardown does not touch datapath->sdu_queue,
+	 * which may already be queued for free by the caller.
+	 */
+	bool stop;
 };
 
 struct sdu_timing_info {
@@ -133,6 +139,18 @@ INT_RAMFUNC static void on_dp_transfer_complete(gapi_isooshm_dp_t *const dp,
 #endif
 
 	struct iso_datapath_htoc *const datapath = CONTAINER_OF(dp, struct iso_datapath_htoc, dp);
+
+	/*
+	 * Skip all slab access if the datapath is being torn down. The caller
+	 * is about to (or already has) freed the SDU queue, so dereferencing
+	 * datapath->sdu_queue here would be a use-after-free.
+	 */
+	if (datapath->stop) {
+#if DT_NODE_EXISTS(GPIO_TEST0_NODE)
+		set_test_pin(&test_pin0, 0);
+#endif
+		return;
+	}
 
 	send_next_sdu(datapath, false);
 
@@ -371,6 +389,14 @@ int iso_datapath_htoc_delete(struct iso_datapath_htoc *datapath)
 	if (!datapath) {
 		return -EINVAL;
 	}
+
+	/*
+	 * Mark stop BEFORE unbind so a transfer-complete callback that fires
+	 * during teardown bails out instead of touching the SDU queue, which
+	 * the caller is about to free.
+	 */
+	datapath->stop = true;
+	datapath->awaiting_sdu = false;
 
 	iso_datapath_htoc_unbind(datapath);
 	free(datapath->sdu_timing_msgq_buffer);
