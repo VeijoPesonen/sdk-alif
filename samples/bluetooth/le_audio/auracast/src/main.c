@@ -952,7 +952,7 @@ int auracast_codec_config_from_name(const char *codec, uint32_t *octets_per_fram
 		preset -= 1U; /* convert to 0-based index */
 
 		*frame_rate_hz = 48000;
-		*frame_duration_us = (preset & 1) ? 7500 : 10000;
+		*frame_duration_us = (preset & 1) ? 10000 : 7500;
 		*octets_per_frame = octets_map[preset];
 	} else {
 		return -EINVAL;
