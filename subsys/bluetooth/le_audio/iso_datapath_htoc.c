@@ -8,6 +8,7 @@
  */
 
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys_clock.h>
 #include <stdlib.h>
@@ -221,8 +222,19 @@ int iso_datapath_htoc_bind(struct iso_datapath_htoc *const datapath)
 		return -EINVAL;
 	}
 
-	uint16_t const ret =
-		gapi_isooshm_dp_bind(&datapath->dp, datapath->stream_id, GAPI_DP_DIRECTION_INPUT);
+	uint16_t ret = GAP_ERR_NO_ERROR;
+
+	/* The controller creates the shared-memory queue after the stream
+	 * exists. Binding in the streaming callback can be one step early.
+	 */
+	for (int attempt = 0; attempt < 25; attempt++) {
+		ret = gapi_isooshm_dp_bind(&datapath->dp, datapath->stream_id,
+					   GAPI_DP_DIRECTION_INPUT);
+		if (ret != GAPI_ERR_DP_NOT_SETUP) {
+			break;
+		}
+		k_msleep(2);
+	}
 
 	if (ret != GAP_ERR_NO_ERROR) {
 		LOG_ERR("Failed to bind datapath with err %u", ret);

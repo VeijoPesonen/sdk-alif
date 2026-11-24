@@ -224,9 +224,20 @@ INT_RAMFUNC static void on_dp_transfer_complete(gapi_isooshm_dp_t *const dp,
 
 static int iso_datapath_ctoh_bind(struct iso_datapath_ctoh *const datapath)
 {
-	uint16_t ret;
+	uint16_t ret = GAP_ERR_NO_ERROR;
 
-	ret = gapi_isooshm_dp_bind(&datapath->dp, datapath->stream_id, GAPI_DP_DIRECTION_OUTPUT);
+	/* The controller creates the shared-memory queue after the stream
+	 * exists. Binding in the streaming callback can be one step early.
+	 */
+	for (int attempt = 0; attempt < 25; attempt++) {
+		ret = gapi_isooshm_dp_bind(&datapath->dp, datapath->stream_id,
+					   GAPI_DP_DIRECTION_OUTPUT);
+		if (ret != GAPI_ERR_DP_NOT_SETUP) {
+			break;
+		}
+		k_msleep(2);
+	}
+
 	if (ret != GAP_ERR_NO_ERROR) {
 		LOG_ERR("Failed to bind datapath (stream_lid %u) with err %u", datapath->stream_id,
 			ret);
