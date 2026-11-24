@@ -10,6 +10,11 @@
 #include <zephyr/sys/util.h>
 #include "audio_i2s_common.h"
 
+uint32_t audio_i2s_time_now(void)
+{
+	return 0U;
+}
+
 #if CONFIG_ALIF_BLE_AUDIO_USE_RAMFUNC
 #define INT_RAMFUNC __ramfunc
 #else

@@ -45,4 +45,9 @@ void audio_source_i2s_stop(void);
  */
 void audio_source_i2s_apply_timing_correction(int32_t correction_us);
 
+/**
+ * @brief Microseconds of PCM already taken from the I2S receiver
+ */
+uint32_t audio_source_i2s_captured_us(void);
+
 #endif /* _AUDIO_SOURCE_I2S_H */

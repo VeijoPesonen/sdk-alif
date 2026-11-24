@@ -44,4 +44,9 @@ void audio_sink_i2s_notify_buffer_available(void *param, uint32_t timestamp, uin
  */
 void audio_sink_i2s_apply_timing_correction(int32_t correction_us);
 
+/**
+ * @brief Microseconds of PCM already handed to the I2S transmitter
+ */
+uint32_t audio_sink_i2s_played_us(void);
+
 #endif /* _AUDIO_SINK_I2S_H */

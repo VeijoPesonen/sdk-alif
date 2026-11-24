@@ -12,7 +12,9 @@
 #include <zephyr/sys/__assert.h>
 #include <zephyr/sys/util.h>
 #include "drivers/i2s_sync.h"
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 #include "gapi_isooshm.h"
+#endif
 #include "audio_i2s_common.h"
 #include "audio_source_i2s.h"
 
@@ -104,10 +106,14 @@ struct audio_source_i2s {
 	size_t block_samples;
 	size_t number_of_channels;
 	bool drop_next_audio_block;
+#if !IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
+	bool insert_silence_block;
+#endif
 	bool ping_pong_buffer;
 	bool started;
 };
 static struct audio_source_i2s audio_source;
+static atomic_t captured_samples;
 
 struct audio_input_buffer {
 	uint32_t timestamp;
@@ -124,10 +130,71 @@ struct last_block_job {
 K_KERNEL_STACK_DEFINE(i2s_worker_stack, 2048);
 static struct k_work_q i2s_worker_queue;
 
+#if !IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
+static void queue_silence_block(void)
+{
+	struct audio_block *p_audiobuf = NULL;
+	size_t bytes;
+	int ret;
+
+	ret = k_mem_slab_alloc(&audio_source.audio_queue->slab, (void **)&p_audiobuf,
+			       K_NO_WAIT);
+
+	if (ret || !p_audiobuf) {
+		return;
+	}
+
+	p_audiobuf->timestamp = 0U;
+	p_audiobuf->num_channels = audio_source.number_of_channels;
+	bytes = audio_source.block_samples * sizeof(pcm_sample_t);
+	memset(p_audiobuf->channels[0], 0, bytes);
+#if CONFIG_ALIF_BLE_AUDIO_NMB_CHANNELS > 1
+	if (audio_source.number_of_channels > 1U) {
+		memset(p_audiobuf->channels[1], 0, bytes);
+	}
+#endif
+	if (k_msgq_put(&audio_source.audio_queue->msgq, &p_audiobuf, K_NO_WAIT)) {
+		k_mem_slab_free(&audio_source.audio_queue->slab, p_audiobuf);
+	}
+}
+
+/* Slip whole frames. A few samples of correction stay queued until then. */
+static void consider_frame_slip(void)
+{
+	int32_t samples = audio_i2s_get_sample_correction(&audio_source.timing);
+	int32_t us;
+
+	if (samples == 0) {
+		return;
+	}
+
+	if (samples <= audio_source.timing.min_single_correction / 2) {
+		audio_source.drop_next_audio_block = true;
+		return;
+	}
+
+	if (samples >= audio_source.timing.max_single_correction / 2) {
+		audio_source.insert_silence_block = true;
+		return;
+	}
+
+	us = audio_i2s_samples_to_us(samples, (int32_t)audio_source.timing.us_per_block,
+				     (int32_t)audio_source.timing.samples_per_block);
+	audio_i2s_timing_apply_correction(&audio_source.timing, us);
+}
+#endif
+
 INT_RAMFUNC static void finish_last_block(struct k_work *work)
 {
 	struct last_block_job *p_context = CONTAINER_OF(work, struct last_block_job, work);
 	struct audio_input_buffer *p_block = p_context->p_block;
+
+#if !IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
+	if (audio_source.insert_silence_block) {
+		audio_source.insert_silence_block = false;
+		queue_silence_block();
+	}
+#endif
 
 #if DT_NODE_EXISTS(GPIO_TEST0_NODE)
 	set_test_pin(&test_pin0, 1);
@@ -245,25 +312,38 @@ INT_RAMFUNC static void recv_next_block(const struct device *dev, uint32_t times
 #endif
 
 	i2s_sync_recv(dev, p_buffer->buf + rx_offset, rx_count * sizeof(p_buffer->buf[0]));
+	atomic_add(&captured_samples, (atomic_val_t)rx_count);
 
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 #if CONFIG_ALIF_BLE_AUDIO_SOURCE_TRANSMISSION_DELAY_ENABLED
 	p_buffer->timestamp = timestamp + TRANSMISSION_DELAY_US;
 #else
 	p_buffer->timestamp = 0;
+#endif
+#else
+	p_buffer->timestamp = timestamp;
 #endif
 }
 
 INT_RAMFUNC static void on_i2s_complete(const struct device *dev, enum i2s_sync_status status,
 					void *block)
 {
-	/* Capture timestamp before doing anything else to reduce jitter */
+	/* Shared-memory clock is the ROM host. The HCI image leaves this at 0. */
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 	const uint32_t time_now = gapi_isooshm_dp_get_local_time();
+#else
+	const uint32_t time_now = audio_i2s_time_now();
+#endif
 
 #if DT_NODE_EXISTS(GPIO_TEST0_NODE)
 	set_test_pin(&test_pin0, 1);
 #endif
 
 	recv_next_block(dev, time_now);
+
+#if !IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
+	consider_frame_slip();
+#endif
 
 	if (audio_source.drop_next_audio_block || !block) {
 		audio_source.drop_next_audio_block = false;
@@ -352,9 +432,18 @@ int audio_source_i2s_configure(const struct device *dev, struct audio_queue *aud
 		return 0;
 	}
 
+	/* One step above the stack thread, so a completed block is copied
+	 * before that thread runs. A smaller number runs first.
+	 */
+#if IS_ENABLED(CONFIG_ALIF_BLE_HOST)
+	int const i2s_prio = CONFIG_ALIF_BLE_HOST_THREAD_PRIORITY - 1;
+#else
+	/* BT_RX_PRIO is 8 and the HCI driver thread is 6, so this is 7. */
+	int const i2s_prio = CONFIG_BT_RX_PRIO - 1;
+#endif
+
 	k_work_queue_start(&i2s_worker_queue, i2s_worker_stack,
-			   K_KERNEL_STACK_SIZEOF(i2s_worker_stack),
-			   CONFIG_ALIF_BLE_HOST_THREAD_PRIORITY - 1, NULL);
+			   K_KERNEL_STACK_SIZEOF(i2s_worker_stack), i2s_prio, NULL);
 	k_thread_name_set(&i2s_worker_queue.thread, "audio_source_i2s");
 	thread_started = true;
 
@@ -375,7 +464,11 @@ void audio_source_i2s_start(void)
 	audio_source.started = true;
 
 	/* Kick the I2S receive operation */
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 	const uint32_t time_now = gapi_isooshm_dp_get_local_time();
+#else
+	const uint32_t time_now = audio_i2s_time_now();
+#endif
 
 	recv_next_block(audio_source.dev, time_now);
 }
@@ -398,4 +491,16 @@ void audio_source_i2s_stop(void)
 INT_RAMFUNC void audio_source_i2s_apply_timing_correction(int32_t const correction_us)
 {
 	audio_i2s_timing_apply_correction(&audio_source.timing, correction_us);
+}
+
+uint32_t audio_source_i2s_captured_us(void)
+{
+	uint32_t samples = (uint32_t)atomic_get(&captured_samples);
+	uint32_t per_block = audio_source.timing.samples_per_block;
+
+	if (per_block == 0U) {
+		return 0U;
+	}
+
+	return (uint32_t)(((uint64_t)samples * audio_source.timing.us_per_block) / per_block);
 }

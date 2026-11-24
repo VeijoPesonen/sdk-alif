@@ -43,6 +43,13 @@ int audio_i2s_timing_apply_correction(struct audio_i2s_timing *timing, int32_t c
 int32_t audio_i2s_get_sample_correction(struct audio_i2s_timing *timing);
 
 /**
+ * @brief Controller time for the HCI I2S path
+ *
+ * @return 0. The ROM host does not use this; it reads the shared-memory clock.
+ */
+uint32_t audio_i2s_time_now(void);
+
+/**
  * @brief Convert microseconds to audio samples
  */
 static inline int32_t audio_i2s_us_to_samples(int32_t us, int32_t us_per_block,

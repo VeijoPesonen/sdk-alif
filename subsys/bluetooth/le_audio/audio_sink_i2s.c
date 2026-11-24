@@ -12,7 +12,9 @@
 #include <zephyr/sys/__assert.h>
 #include <zephyr/sys/util.h>
 #include "drivers/i2s_sync.h"
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 #include "gapi_isooshm.h"
+#endif
 #include "presentation_compensation.h"
 #include "audio_i2s_common.h"
 #include "audio_sink_i2s.h"
@@ -94,8 +96,14 @@ struct pres_delay_work {
 
 static struct audio_sink_i2s audio_sink;
 static struct pres_delay_work pd_work;
+static atomic_t played_samples;
 
 static pcm_sample_t silence[MAX_SAMPLES_PER_AUDIO_BLOCK];
+
+static void count_played(size_t samples)
+{
+	atomic_add(&played_samples, (atomic_val_t)samples);
+}
 
 INT_RAMFUNC static void send_next_block(const struct device *dev, uint32_t const time_now)
 {
@@ -108,6 +116,7 @@ INT_RAMFUNC static void send_next_block(const struct device *dev, uint32_t const
 		set_test_pin(&test_pin1, 1);
 #endif
 		i2s_sync_send(dev, silence, correction_samples * sizeof(silence[0]));
+		count_played((size_t)correction_samples);
 		return;
 	}
 
@@ -140,6 +149,7 @@ INT_RAMFUNC static void send_next_block(const struct device *dev, uint32_t const
 	}
 
 	i2s_sync_send(dev, block->buf_left + tx_offset, tx_count * sizeof(pcm_sample_t));
+	count_played(tx_count);
 
 	/* Calculate presentation delay, and then sumbit a work item to perform presentation
 	 * compensation calculations so that this is deferred and not performed in ISR context
@@ -162,8 +172,12 @@ INT_RAMFUNC static void on_i2s_complete(const struct device *dev, enum i2s_sync_
 	set_test_pin(&test_pin1, 0);
 #endif
 
-	/* Capture timestamp before doing anything else to reduce jitter */
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 	uint32_t const time_now = gapi_isooshm_dp_get_local_time();
+#else
+	/* Shared-memory clock is the ROM host. The HCI image leaves this at 0. */
+	uint32_t const time_now = audio_i2s_time_now();
+#endif
 	struct audio_block *const block = audio_sink.current_block;
 
 	audio_sink.current_block = NULL;
@@ -253,7 +267,12 @@ INT_RAMFUNC void audio_sink_i2s_notify_buffer_available(void *param, uint32_t co
 		return;
 	}
 
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 	uint32_t time_now = gapi_isooshm_dp_get_local_time();
+#else
+	/* The shared-memory clock is only running with the ROM host. */
+	uint32_t time_now = 0;
+#endif
 
 	audio_sink.awaiting_buffer = false;
 	send_next_block(audio_sink.dev, time_now);
@@ -262,4 +281,16 @@ INT_RAMFUNC void audio_sink_i2s_notify_buffer_available(void *param, uint32_t co
 INT_RAMFUNC void audio_sink_i2s_apply_timing_correction(int32_t correction_us)
 {
 	audio_i2s_timing_apply_correction(&audio_sink.timing, correction_us);
+}
+
+uint32_t audio_sink_i2s_played_us(void)
+{
+	uint32_t samples = (uint32_t)atomic_get(&played_samples);
+	uint32_t per_block = audio_sink.timing.samples_per_block;
+
+	if (per_block == 0U) {
+		return 0U;
+	}
+
+	return (uint32_t)(((uint64_t)samples * audio_sink.timing.us_per_block) / per_block);
 }
