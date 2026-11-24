@@ -13,7 +13,14 @@ menuconfig ALIF_BLE_AUDIO
 	help
 	  The Alif BLE audio subsystem contains common code to be re-used across LE audio applications.
 
-if ALIF_BLE_AUDIO
+config ALIF_BLE_AUDIO_HCI
+	bool "ROM LC3 encoder for the Zephyr host"
+	depends on BT && !BT_CUSTOM && HAS_ALIF_BLE_ROM_IMAGE
+	select ALIF_ROM_LC3_CODEC
+	help
+	  Build the audio queue, the SDU queue, and the ROM LC3 encoder.
+
+if ALIF_BLE_AUDIO || ALIF_BLE_AUDIO_HCI
 
 module = BLE_AUDIO
 module-str = ble-audio
@@ -191,4 +198,4 @@ rsource "Kconfig.lc3"
 rsource "Kconfig.presentation_compensation"
 
 
-endif # ALIF_BLE_AUDIO
+endif # ALIF_BLE_AUDIO || ALIF_BLE_AUDIO_HCI

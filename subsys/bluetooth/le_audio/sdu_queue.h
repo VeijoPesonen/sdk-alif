@@ -10,7 +10,25 @@
 #ifndef _SDU_QUEUE_H
 #define _SDU_QUEUE_H
 
+#include <stdbool.h>
+#include <stdint.h>
+
 #include <zephyr/kernel.h>
+#include <zephyr/toolchain.h>
+
+/* Same layout as the shared-memory SDU header. The ROM-host datapath
+ * casts this buffer to that type. Keep the two in step.
+ */
+struct audio_sdu_buf {
+	uint16_t seq_num;
+	uint16_t sdu_len;
+	uint32_t timestamp;
+	union {
+		uint8_t status;
+		bool has_timestamp;
+	};
+	__aligned(4) uint8_t data[];
+} __packed __aligned(4);
 
 struct sdu_queue {
 	size_t item_count;

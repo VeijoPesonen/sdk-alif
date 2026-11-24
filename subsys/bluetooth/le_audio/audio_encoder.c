@@ -17,11 +17,16 @@
 #include <stdlib.h>
 
 #include "alif_lc3.h"
-#include "gapi_isooshm.h"
 
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO) || IS_ENABLED(CONFIG_I2S)
 #include "bluetooth/le_audio/audio_source_i2s.h"
+#endif
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 #include "bluetooth/le_audio/audio_source_pdm.h"
 #include "bluetooth/le_audio/iso_datapath_htoc.h"
+#else
+struct iso_datapath_htoc;
+#endif
 #include "bluetooth/le_audio/audio_encoder.h"
 
 #if CONFIG_ALIF_BLE_AUDIO_USE_RAMFUNC
@@ -171,7 +176,7 @@ INT_RAMFUNC static void audio_encoder_thread_func(void *p1, void *p2, void *p3)
 
 	int ret;
 	size_t iter;
-	gapi_isooshm_sdu_buf_t *p_sdu;
+	struct audio_sdu_buf *p_sdu;
 	struct sdu_queue *p_sdu_queue;
 	struct k_mem_slab *const p_audio_queue_slab = &enc->audio_queue->slab;
 	struct k_msgq *const p_audio_msg_queue = &enc->audio_queue->msgq;
@@ -231,8 +236,28 @@ INT_RAMFUNC static void audio_encoder_thread_func(void *p1, void *p2, void *p3)
 			/* Allocate SDU and encode audio into it */
 			ret = k_mem_slab_alloc(&p_sdu_queue->slab, (void *)&p_sdu, K_NO_WAIT);
 			if (ret || !p_sdu) {
-				LOG_WRN("SDU queue %u is full", iter);
-				continue;
+				struct audio_sdu_buf *old = NULL;
+
+				/* The shared-memory datapath owns this queue.
+				 * Leave it alone and drop the new frame.
+				 */
+				if (p_channel->iso_dp != NULL) {
+					LOG_WRN("SDU queue %u is full", iter);
+					continue;
+				}
+
+				/* HCI path. Capture runs ahead of the ISO
+				 * interval, so keep the newest frame.
+				 */
+				if (k_msgq_get(&p_sdu_queue->msgq, &old, K_NO_WAIT) == 0 &&
+				    old != NULL) {
+					k_mem_slab_free(&p_sdu_queue->slab, old);
+				}
+				ret = k_mem_slab_alloc(&p_sdu_queue->slab, (void *)&p_sdu,
+						       K_NO_WAIT);
+				if (ret || !p_sdu) {
+					continue;
+				}
 			}
 
 #if DT_NODE_EXISTS(GPIO_TEST0_NODE)
@@ -263,12 +288,15 @@ INT_RAMFUNC static void audio_encoder_thread_func(void *p1, void *p2, void *p3)
 			}
 
 			/* Notify datapath that SDUs are completed. This also triggers next read
-			 * if last one was failed for some reason.
+			 * if last one was failed for some reason. The Zephyr host leaves
+			 * iso_dp unset and pulls the SDU queue itself.
 			 */
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 			if (p_channel->iso_dp) {
 				iso_datapath_htoc_notify_sdu_available(p_channel->iso_dp,
 								       capture_timestamp, sdu_seq);
 			}
+#endif
 		}
 
 		k_mem_slab_free(p_audio_queue_slab, audio);
@@ -347,12 +375,18 @@ struct audio_encoder *audio_encoder_create(struct audio_encoder_params const *pa
 #endif
 		enc->source_type = AUDIO_SOURCE_PDM;
 	} else if (params->i2s_dev) {
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO) || IS_ENABLED(CONFIG_I2S)
 		ret = audio_source_i2s_configure(params->i2s_dev, enc->audio_queue);
 		enc->source_type = AUDIO_SOURCE_I2S;
-	} else {
-		LOG_ERR("No audio source device provided");
+#else
+		LOG_ERR("I2S source is not enabled");
 		audio_encoder_delete(enc);
 		return NULL;
+#endif
+	} else {
+		/* The application pushes PCM blocks into the audio queue. */
+		enc->source_type = AUDIO_SOURCE_NONE;
+		ret = 0;
 	}
 
 	if (ret != 0) {
@@ -398,10 +432,19 @@ struct audio_encoder *audio_encoder_create(struct audio_encoder_params const *pa
 		}
 	}
 
-	/* Create and start thread */
+	/* One step below the thread that drains ISO. A smaller number runs
+	 * first, so the codec must not use a smaller number than that thread.
+	 * The ROM host thread is ALIF_BLE_HOST_THREAD_PRIORITY. On the Zephyr
+	 * host the ISO sent callback runs on the BT RX thread.
+	 */
+#if IS_ENABLED(CONFIG_ALIF_BLE_HOST)
+	int const encoder_prio = CONFIG_ALIF_BLE_HOST_THREAD_PRIORITY + 1;
+#else
+	int const encoder_prio = CONFIG_BT_RX_PRIO + 1;
+#endif
 	enc->tid = k_thread_create(&enc->thread, encoder_stack, CONFIG_LC3_ENCODER_STACK_SIZE,
-				   audio_encoder_thread_func, enc, NULL, NULL,
-				   CONFIG_ALIF_BLE_HOST_THREAD_PRIORITY + 1, 0, K_NO_WAIT);
+				   audio_encoder_thread_func, enc, NULL, NULL, encoder_prio, 0,
+				   K_NO_WAIT);
 	if (!enc->tid) {
 		LOG_ERR("Failed to create encoder thread");
 		audio_encoder_delete(enc);
@@ -425,6 +468,21 @@ struct audio_queue *audio_encoder_audio_queue_get(struct audio_encoder *encoder)
 	return encoder->audio_queue;
 }
 
+struct sdu_queue *audio_encoder_sdu_queue_get(struct audio_encoder *encoder, uint32_t stream_id)
+{
+	if (!encoder) {
+		return NULL;
+	}
+
+	int const ch_index = get_channel_index(encoder, stream_id);
+
+	if (ch_index < 0) {
+		return NULL;
+	}
+
+	return encoder->channel[ch_index].sdu_queue;
+}
+
 int audio_encoder_add_channel(struct audio_encoder *const encoder, size_t const octets_per_frame,
 			      uint32_t const stream_id)
 {
@@ -445,10 +503,13 @@ int audio_encoder_add_channel(struct audio_encoder *const encoder, size_t const 
 	encoder->channel[ch_index].stream_id = stream_id;
 
 	struct sdu_queue *queue = encoder->channel[ch_index].sdu_queue;
-	struct iso_datapath_htoc *iso_dp = encoder->channel[ch_index].iso_dp;
 
 	sdu_queue_delete(queue);
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
+	struct iso_datapath_htoc *iso_dp = encoder->channel[ch_index].iso_dp;
+
 	iso_datapath_htoc_delete(iso_dp);
+#endif
 
 	encoder->channel[ch_index].sdu_queue = queue =
 		sdu_queue_create(CONFIG_ALIF_BLE_AUDIO_SDU_QUEUE_LENGTH, octets_per_frame);
@@ -457,12 +518,14 @@ int audio_encoder_add_channel(struct audio_encoder *const encoder, size_t const 
 		return -ENOMEM;
 	}
 
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 	encoder->channel[ch_index].iso_dp = iso_dp =
 		iso_datapath_htoc_init(stream_id, queue, 0 /*stream_id == 0*/);
 	if (!iso_dp) {
 		LOG_ERR("Failed to create ISO datapath (index %u)", stream_id);
 		return -ENOMEM;
 	}
+#endif
 
 	return 0;
 }
@@ -482,12 +545,14 @@ int audio_encoder_start_channel(struct audio_encoder *const encoder, uint32_t co
 		return ch_index;
 	}
 
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 	int ret = iso_datapath_htoc_bind(encoder->channel[ch_index].iso_dp);
 
 	if (ret) {
 		LOG_ERR("Failed to bind ISO datapath (index %u)", stream_id);
 		return ret;
 	}
+#endif
 
 	encoder->channel[ch_index].enabled = true;
 
@@ -500,7 +565,9 @@ int audio_encoder_start_channel(struct audio_encoder *const encoder, uint32_t co
 		return -ENOTSUP;
 #endif
 	} else if (encoder->source_type == AUDIO_SOURCE_I2S) {
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO) || IS_ENABLED(CONFIG_I2S)
 		audio_source_i2s_start();
+#endif
 	}
 
 	return 0;
@@ -523,7 +590,9 @@ int audio_encoder_stop_channel(struct audio_encoder *const encoder, uint32_t con
 
 	encoder->channel[ch_index].enabled = false;
 
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 	iso_datapath_htoc_unbind(encoder->channel[ch_index].iso_dp);
+#endif
 
 	/* Stop the appropriate audio source */
 	if (encoder->source_type == AUDIO_SOURCE_PDM) {
@@ -531,7 +600,9 @@ int audio_encoder_stop_channel(struct audio_encoder *const encoder, uint32_t con
 		audio_source_pdm_stop();
 #endif
 	} else if (encoder->source_type == AUDIO_SOURCE_I2S) {
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO) || IS_ENABLED(CONFIG_I2S)
 		audio_source_i2s_stop();
+#endif
 	}
 
 	return 0;
@@ -579,7 +650,9 @@ int audio_encoder_delete(struct audio_encoder *encoder)
 	k_thread_join(&encoder->thread, K_FOREVER);
 
 	for (size_t iter = 0; iter < ARRAY_SIZE(encoder->channel); iter++) {
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 		iso_datapath_htoc_delete(encoder->channel[iter].iso_dp);
+#endif
 		sdu_queue_delete(encoder->channel[iter].sdu_queue);
 		free(encoder->channel[iter].lc3_encoder);
 	}

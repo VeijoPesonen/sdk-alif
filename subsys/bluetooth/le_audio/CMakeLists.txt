@@ -8,17 +8,33 @@
 
 zephyr_library()
 
+# Encoder, audio queue, and SDU queue. A Zephyr-host build sends the
+# SDUs over HCI. The shared-memory datapath stays with the ROM host.
 zephyr_library_sources(
     audio_encoder.c
-    audio_decoder.c
-    audio_utils.c
     sdu_queue.c
     audio_queue.c
-    audio_source_i2s.c
-    audio_sink_i2s.c
-    audio_i2s_common.c
-    iso_datapath_htoc.c
-    iso_datapath_ctoh.c
-    presentation_compensation.c
 )
-zephyr_library_sources_ifdef(CONFIG_AUDIO_DMIC audio_source_pdm.c)
+
+if(CONFIG_ALIF_BLE_AUDIO)
+  zephyr_library_sources(
+      audio_decoder.c
+      audio_utils.c
+      audio_source_i2s.c
+      audio_sink_i2s.c
+      audio_i2s_common.c
+      iso_datapath_htoc.c
+      iso_datapath_ctoh.c
+      presentation_compensation.c
+  )
+  zephyr_library_sources_ifdef(CONFIG_AUDIO_DMIC audio_source_pdm.c)
+endif()
+
+if(CONFIG_ALIF_BLE_AUDIO_HCI)
+  zephyr_library_sources(
+      audio_source_i2s.c
+      audio_sink_i2s.c
+      audio_i2s_common.c
+      audio_decoder.c
+  )
+endif()

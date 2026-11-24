@@ -49,7 +49,9 @@ typedef void (*audio_encoder_sdu_cb_t)(void *context, uint32_t capture_timestamp
  * module should be update to use dynamically allocated stacks at the point where the targeted
  * Zephyr version is updated to include this feature.
  *
- * @param params Audio encoder configuration parameters
+ * @param params Audio encoder configuration parameters. Leave both
+ *        device pointers unset to push PCM into the audio queue from
+ *        the application. That is the Zephyr-host path.
  *
  * @retval Created audio encoder instance if successful
  * @retval NULL on failure
@@ -65,6 +67,17 @@ struct audio_encoder *audio_encoder_create(struct audio_encoder_params const *pa
  * @retval NULL on failure
  */
 struct audio_queue *audio_encoder_audio_queue_get(struct audio_encoder *encoder);
+
+/**
+ * @brief SDU queue for a channel added with audio_encoder_add_channel()
+ *
+ * @param encoder Audio encoder instance
+ * @param stream_id Stream ID passed to audio_encoder_add_channel()
+ *
+ * @retval SDU queue if the channel exists
+ * @retval NULL on failure
+ */
+struct sdu_queue *audio_encoder_sdu_queue_get(struct audio_encoder *encoder, uint32_t stream_id);
 
 /**
  * @brief Add a channel to the audio encoder

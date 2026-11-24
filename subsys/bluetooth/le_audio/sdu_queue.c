@@ -7,18 +7,24 @@
  * contact@alifsemi.com, or visit: https://alifsemi.com/license
  */
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/sys/__assert.h>
-#include "gapi_isooshm.h"
 #include "sdu_queue.h"
+
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
+#include "gapi_isooshm.h"
+BUILD_ASSERT(sizeof(struct audio_sdu_buf) == sizeof(gapi_isooshm_sdu_buf_t));
+BUILD_ASSERT(offsetof(struct audio_sdu_buf, data) == offsetof(gapi_isooshm_sdu_buf_t, data));
+#endif
 
 LOG_MODULE_REGISTER(sdu_queue, CONFIG_BLE_AUDIO_LOG_LEVEL);
 
 struct sdu_queue *sdu_queue_create(size_t item_count, size_t payload_size)
 {
-	size_t item_size = payload_size + sizeof(gapi_isooshm_sdu_buf_t);
+	size_t item_size = payload_size + sizeof(struct audio_sdu_buf);
 
 	/* Each item must be 4-byte aligned */
 	size_t padded_size = ROUND_UP(item_size, 4);

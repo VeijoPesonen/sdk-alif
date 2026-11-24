@@ -68,6 +68,8 @@ struct audio_decoder *audio_decoder_create(struct audio_decoder_params const *pa
 int audio_decoder_add_channel(struct audio_decoder *decoder, size_t octets_per_frame,
 			      uint32_t stream_id);
 
+struct sdu_queue *audio_decoder_sdu_queue_get(struct audio_decoder *decoder, uint32_t stream_id);
+
 /**
  * @brief Start a channel
  *

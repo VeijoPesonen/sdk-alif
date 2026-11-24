@@ -19,11 +19,14 @@
 #include "lc3_api.h"
 #include "audio_queue.h"
 #include "sdu_queue.h"
-#include "gapi_isooshm.h"
 #include "audio_decoder.h"
 
 #include "bluetooth/le_audio/audio_sink_i2s.h"
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 #include "bluetooth/le_audio/iso_datapath_ctoh.h"
+#else
+struct iso_datapath_ctoh;
+#endif
 
 #if CONFIG_ALIF_BLE_AUDIO_USE_RAMFUNC
 #define INT_RAMFUNC __ramfunc
@@ -176,7 +179,7 @@ INT_RAMFUNC static void audio_decoder_thread_func(void *p1, void *p2, void *p3)
 
 	int ret;
 	struct audio_block *audio;
-	gapi_isooshm_sdu_buf_t *p_sdu;
+	struct audio_sdu_buf *p_sdu;
 	struct audio_queue *const audio_queue = dec->audio_queue;
 	size_t const audio_block_samples = audio_queue->audio_block_samples;
 	size_t iter, num_channels;
@@ -256,7 +259,10 @@ get_next_sdus:
 			pcm_sample_t *const p_audio_data = pcm_temp_buffer[iter];
 #endif
 
-			bool const bad_frame = (p_sdu->status != GAPI_ISOOSHM_SDU_STATUS_VALID);
+			/* Zero is a valid frame. It is also the first value of the
+			 * shared-memory status enum, so the ROM host still matches.
+			 */
+			bool const bad_frame = (p_sdu->status != 0);
 
 			/* Keep for debugging. Don't enable by default to avoid timing issue.
 			if (bad_frame) {
@@ -377,10 +383,14 @@ decode_finalize:
 	 * if last one was failed for some reason. Do this before the audio queue
 	 * put so ISO RX can re-arm immediately even if the audio queue is full.
 	 */
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 	for (int i = 0; i < ARRAY_SIZE(dec->channel); i++) {
-		iso_datapath_ctoh_notify_sdu_done(dec->channel[i].iso_dp, timestamp,
-						  last_sdu_seq);
+		if (dec->channel[i].iso_dp != NULL) {
+			iso_datapath_ctoh_notify_sdu_done(dec->channel[i].iso_dp, timestamp,
+							  last_sdu_seq);
+		}
 	}
+#endif
 
 	/* Notify listeners that a block is completed. Do this before the audio
 	 * queue put so callbacks (e.g., sequence tracking) fire even when the
@@ -515,10 +525,19 @@ struct audio_decoder *audio_decoder_create(struct audio_decoder_params const *co
 		}
 	}
 
-	/* Create and start thread */
+	/* Same rule as the encoder: stay below the thread that delivers
+	 * ISO. The ROM host decoder shares the host priority. The Zephyr
+	 * host delivers SDUs on the BT RX thread.
+	 */
+#if IS_ENABLED(CONFIG_ALIF_BLE_HOST)
+	int const decoder_prio = CONFIG_ALIF_BLE_HOST_THREAD_PRIORITY;
+#else
+	int const decoder_prio = CONFIG_BT_RX_PRIO + 1;
+#endif
+
 	dec->tid = k_thread_create(&dec->thread, decoder_stack, CONFIG_LC3_DECODER_STACK_SIZE,
 				   audio_decoder_thread_func, dec, NULL, "lc3_decoder",
-				   CONFIG_ALIF_BLE_HOST_THREAD_PRIORITY, 0, K_NO_WAIT);
+				   decoder_prio, 0, K_NO_WAIT);
 
 	if (!dec->tid) {
 		LOG_ERR("Failed to create decoder thread");
@@ -554,10 +573,11 @@ int audio_decoder_add_channel(struct audio_decoder *const decoder, size_t const 
 	decoder->channel[ch_index].enabled = false;
 
 	struct sdu_queue *queue = decoder->channel[ch_index].sdu_queue;
-	struct iso_datapath_ctoh *iso_dp = decoder->channel[ch_index].iso_dp;
 
 	sdu_queue_delete(queue);
-	iso_datapath_ctoh_delete(iso_dp);
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
+	iso_datapath_ctoh_delete(decoder->channel[ch_index].iso_dp);
+#endif
 
 	decoder->channel[ch_index].sdu_queue = queue =
 		sdu_queue_create(CONFIG_ALIF_BLE_AUDIO_SDU_QUEUE_LENGTH, octets_per_frame);
@@ -566,13 +586,30 @@ int audio_decoder_add_channel(struct audio_decoder *const decoder, size_t const 
 		return -ENOMEM;
 	}
 
-	decoder->channel[ch_index].iso_dp = iso_dp = iso_datapath_ctoh_init(stream_id, queue);
-	if (!iso_dp) {
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
+	decoder->channel[ch_index].iso_dp = iso_datapath_ctoh_init(stream_id, queue);
+	if (decoder->channel[ch_index].iso_dp == NULL) {
 		LOG_ERR("Failed to create ISO datapath (index %u)", stream_id);
 		return -ENOMEM;
 	}
+#endif
 
 	return 0;
+}
+
+struct sdu_queue *audio_decoder_sdu_queue_get(struct audio_decoder *decoder, uint32_t stream_id)
+{
+	if (decoder == NULL) {
+		return NULL;
+	}
+
+	int const ch_index = get_channel_index(decoder, stream_id);
+
+	if (ch_index < 0) {
+		return NULL;
+	}
+
+	return decoder->channel[ch_index].sdu_queue;
 }
 
 int audio_decoder_start_channel(struct audio_decoder *const decoder, size_t const stream_id)
@@ -591,9 +628,11 @@ int audio_decoder_start_channel(struct audio_decoder *const decoder, size_t cons
 
 	decoder->channel[ch_index].enabled = true;
 
-	int err = iso_datapath_ctoh_start(decoder->channel[ch_index].iso_dp);
-
-	return err;
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
+	return iso_datapath_ctoh_start(decoder->channel[ch_index].iso_dp);
+#else
+	return 0;
+#endif
 }
 
 int audio_decoder_stop_channel(struct audio_decoder *const decoder, size_t const stream_id)
@@ -610,11 +649,13 @@ int audio_decoder_stop_channel(struct audio_decoder *const decoder, size_t const
 		return ch_index;
 	}
 
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 	int const err = iso_datapath_ctoh_stop(decoder->channel[ch_index].iso_dp);
 
 	if (err) {
 		return err;
 	}
+#endif
 
 	decoder->channel[ch_index].enabled = false;
 
@@ -661,7 +702,9 @@ int audio_decoder_delete(struct audio_decoder *decoder)
 	for (int i = 0; i < ARRAY_SIZE(decoder->channel); i++) {
 		free(decoder->channel[i].lc3_decoder);
 		free(decoder->channel[i].lc3_status);
+#if IS_ENABLED(CONFIG_ALIF_BLE_AUDIO)
 		iso_datapath_ctoh_delete(decoder->channel[i].iso_dp);
+#endif
 		sdu_queue_delete(decoder->channel[i].sdu_queue);
 	}
 
