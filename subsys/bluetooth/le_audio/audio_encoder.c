@@ -188,9 +188,17 @@ INT_RAMFUNC static void audio_encoder_thread_func(void *p1, void *p2, void *p3)
 
 	while (!enc->thread_abort) {
 
-		/* Get the next audio block */
+		/* Get the next audio block. Use a bounded wait so the thread is
+		 * never parked indefinitely on the msgq waitq - if delete is
+		 * called while we're blocked here, we'd otherwise leak a dangling
+		 * waitq entry into the kernel scheduler.
+		 */
 		audio = NULL;
-		ret = k_msgq_get(p_audio_msg_queue, &audio, K_FOREVER);
+		ret = k_msgq_get(p_audio_msg_queue, &audio, K_MSEC(20));
+		if (ret == -EAGAIN) {
+			/* Timed out - re-check thread_abort and try again */
+			continue;
+		}
 		if (ret) {
 			k_sleep(K_MSEC(2));
 			LOG_ERR("Failed to get audio block");
@@ -255,10 +263,13 @@ INT_RAMFUNC static void audio_encoder_thread_func(void *p1, void *p2, void *p3)
 			p_sdu->has_timestamp = !!capture_timestamp;
 			p_sdu->timestamp = capture_timestamp;
 
-			ret = k_msgq_put(&p_sdu_queue->msgq, &p_sdu, K_FOREVER);
+			/* Bounded wait: drop the SDU if the queue stays full, rather
+			 * than parking forever on the waitq.
+			 */
+			ret = k_msgq_put(&p_sdu_queue->msgq, &p_sdu, K_MSEC(20));
 			if (ret) {
 				k_mem_slab_free(&p_sdu_queue->slab, p_sdu);
-				LOG_ERR("Failed to put SDU to msgq, err %d", ret);
+				LOG_WRN("SDU queue full, dropped SDU (err %d)", ret);
 				continue;
 			}
 
@@ -400,7 +411,7 @@ struct audio_encoder *audio_encoder_create(struct audio_encoder_params const *pa
 
 	/* Create and start thread */
 	enc->tid = k_thread_create(&enc->thread, encoder_stack, CONFIG_LC3_ENCODER_STACK_SIZE,
-				   audio_encoder_thread_func, enc, NULL, NULL,
+				   audio_encoder_thread_func, enc, NULL, "lc3_encoder",
 				   CONFIG_ALIF_BLE_HOST_THREAD_PRIORITY + 1, 0, K_NO_WAIT);
 	if (!enc->tid) {
 		LOG_ERR("Failed to create encoder thread");
@@ -569,11 +580,11 @@ int audio_encoder_delete(struct audio_encoder *encoder)
 		audio_encoder_stop_channel(encoder, encoder->channel[iter].stream_id);
 	}
 
-	/* Signal to thread that it should abort */
+	/* Signal to thread that it should abort. The thread loop polls
+	 * this flag on every iteration and all blocking waits inside the
+	 * loop are bounded to K_MSEC(20), so it will exit within ~20 ms.
+	 */
 	encoder->thread_abort = true;
-	void *dummy_queue_item = NULL;
-
-	k_msgq_put(&encoder->audio_queue->msgq, &dummy_queue_item, K_FOREVER);
 
 	/* Join thread before freeing anything */
 	k_thread_join(&encoder->thread, K_FOREVER);

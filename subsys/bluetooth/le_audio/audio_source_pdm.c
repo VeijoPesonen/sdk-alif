@@ -438,7 +438,7 @@ int audio_source_pdm_configure(const struct device *dev, struct audio_queue *aud
 	k_tid_t tid =
 		k_thread_create(&audio_source.thread, pdm_reader_stack,
 				K_KERNEL_STACK_SIZEOF(pdm_reader_stack), pdm_reader_thread, NULL,
-				NULL, NULL, CONFIG_ALIF_BLE_HOST_THREAD_PRIORITY - 1, 0, K_NO_WAIT);
+				NULL, "pdm_reader", CONFIG_ALIF_BLE_HOST_THREAD_PRIORITY - 1, 0, K_NO_WAIT);
 
 	if (!tid) {
 		LOG_ERR("Failed to create PDM reader thread");
