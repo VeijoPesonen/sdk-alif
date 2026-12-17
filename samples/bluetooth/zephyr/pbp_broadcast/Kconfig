@@ -1,0 +1,39 @@
+# Copyright (C) 2026 Alif Semiconductor - All Rights Reserved.
+# Use, distribution and modification of this code is permitted under the
+# terms stated in the Alif Semiconductor Software License Agreement
+#
+# You should have received a copy of the Alif Semiconductor Software
+# License Agreement with this file. If not, please write to:
+# contact@alifsemi.com, or visit: https://alifsemi.com/license
+
+mainmenu "Zephyr host public broadcast"
+
+config ZEPHYR_PBP_BROADCAST_NAME
+	string "Broadcast name"
+	default "Alif PBP"
+	help
+	  Default Broadcast Name. The shell command pbp name can replace it.
+
+config ZEPHYR_PBP_PROGRAM_INFO
+	string "Public broadcast program info"
+	default "Alif PBP"
+	help
+	  Program info metadata in the public broadcast announcement.
+
+config ZEPHYR_PBP_STATS
+	bool "Print ISO frame counters from pbp status"
+	help
+	  Count send attempts, successful sends, send errors, empty-queue
+	  retries, and received SDUs. pbp status prints the totals. Sample
+	  the line twice to see whether audio is moving. With
+	  ALIF_BLE_AUDIO_PRESENTATION_TIMING also enabled, a second line
+	  prints the last correction.
+
+config ZEPHYR_PBP_BT_L3
+	bool "High quality public broadcast announcement"
+	help
+	  Set the announcement feature to high quality. Sampling rate,
+	  frame duration, frame size, retransmissions, transport latency,
+	  and channel count come from the audio datapath.
+
+source "Kconfig.zephyr"

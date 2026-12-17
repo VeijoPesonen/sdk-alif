@@ -1,0 +1,17 @@
+# Copyright (c) Analog Devices, Inc. All Rights Reserved.
+
+sample:
+  name: Zephyr host public broadcast
+  description: >
+    Public broadcast source and sink on Zephyr's Bluetooth host. The
+    same image switches with the Zephyr shell. ISO audio goes over HCI.
+tests:
+  sample.bluetooth.zephyr.pbp_broadcast:
+    build_only: true
+    platform_allow:
+      - alif_b1_dk/ab1c1f4m51820ph0/rtss_he
+    integration_platforms:
+      - alif_b1_dk/ab1c1f4m51820ph0/rtss_he
+    tags:
+      - bluetooth
+      - zephyr
