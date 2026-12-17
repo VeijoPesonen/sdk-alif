@@ -76,6 +76,38 @@ SYS_INIT(app_set_run_params, PRE_KERNEL_1, 3);
 
 int main(void)
 {
+	// sys_write32(0x7, 0x1a6030c0);
+	// sys_write32(0x7, 0x1a6030c4);
+	// sys_write32(0x7, 0x1a6030c8);
+	// sys_write32(0x7, 0x1a6030cc);
+
+	// sys_write32(0x90909090, 0x50300050);
+	// sys_write32(0xA8838383, 0x50500008);
+
+	/* Enable BLE diagnostics pinmux*/
+
+	sys_write32(0x0000007, 0x1A6030C0);
+	sys_write32(0x0000007, 0x1A6030C4);
+	sys_write32(0x0000007, 0x1A6030C8);
+	sys_write32(0x0000007, 0x1A6030CC);
+	sys_write32(0x0000007, 0x1A6030D0);
+	sys_write32(0x0000007, 0x1A6030D4);
+	sys_write32(0x0000007, 0x1A6030D8);
+	sys_write32(0x0000007, 0x1A6030DC);
+	sys_write32(0x0000007, 0x1A6030E0);
+	sys_write32(0x0000007, 0x1A6030E4);
+	sys_write32(0x0000007, 0x1A6030E8);
+	sys_write32(0x0000007, 0x1A6030EC);
+	sys_write32(0x0000007, 0x1A6030F0);
+	sys_write32(0x0000007, 0x1A6030F4);
+	sys_write32(0x0000007, 0x1A6030F8);
+	sys_write32(0x0000007, 0x1A6030FC);
+
+	sys_write32(0x0000000, 0x1A6030A0);
+	sys_write32(0x0000000, 0x1A6030A4);
+
+	*(volatile uint32_t *)(0x49005004) = 0x03;
+
 	printk("Type \"help\" for supported commands.");
 
 	while (1) {

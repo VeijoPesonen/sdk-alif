@@ -220,12 +220,6 @@ static void on_no_more_att_bearer(uint8_t conidx, uint32_t metainfo)
 	LOG_DBG("%s", __func__);
 }
 
-static void on_cli_hash_info(uint8_t conidx, uint32_t metainfo, uint16_t handle,
-			     const uint8_t *p_hash)
-{
-	LOG_DBG("%s", __func__);
-}
-
 static void on_name_set(uint8_t conidx, uint32_t metainfo, uint16_t token, co_buf_t *p_buf)
 {
 	LOG_DBG("%s", __func__);
@@ -257,6 +251,25 @@ static const gapc_connection_req_cb_t gapc_con_cbs = {
 	.le_connection_req = on_le_connection_req,
 };
 
+static void on_gapc_info(uint8_t conidx, uint8_t svc_type, uint8_t char_type, void *p_info)
+{
+	LOG_DBG("%s conn:%u svc:%u char:%u", __func__, conidx, svc_type, char_type);
+}
+
+static void on_gapc_get_info_req(uint8_t conidx, uint32_t metainfo, uint32_t token,
+				 uint8_t info_type)
+{
+	/* Mandatory gapc callback, not implemented yet: reject so the peer request
+	 * completes instead of hanging, and warn so the missing handling is visible. */
+	LOG_WRN("%s: unhandled GAP info request type %u (conn %u) - rejecting", __func__, info_type,
+		conidx);
+#if (HL_EAD)
+	if (info_type == GAPC_INFO_ENC_DATA_KEY_MATERIAL) {
+		gapc_le_get_enc_data_key_material_cfm(conidx, token, GAP_ERR_NOT_SUPPORTED, NULL);
+	}
+#endif
+}
+
 static const gapc_connection_info_cb_t gapc_con_inf_cbs = {
 	.disconnected = on_disconnection,
 	.name_get = on_name_get,
@@ -266,9 +279,10 @@ static const gapc_connection_info_cb_t gapc_con_inf_cbs = {
 	.bond_data_updated = on_bond_data_updated,
 	.auth_payload_timeout = on_auth_payload_timeout,
 	.no_more_att_bearer = on_no_more_att_bearer,
-	.cli_hash_info = on_cli_hash_info,
 	.name_set = on_name_set,
 	.appearance_set = on_appearance_set,
+	.cb_info = on_gapc_info,
+	.cb_get_info_req = on_gapc_get_info_req,
 };
 
 static void on_param_update_req(uint8_t conidx, uint32_t metainfo,
@@ -292,12 +306,13 @@ static void on_packet_size_updated(uint8_t conidx, uint32_t metainfo, uint16_t m
 		__func__, conidx, max_tx_octets, max_tx_time, max_rx_octets, max_rx_time);
 }
 
-static void on_phy_updated(uint8_t conidx, uint32_t metainfo, uint8_t tx_phy, uint8_t rx_phy)
+static void on_phy_updated(uint8_t conidx, uint32_t metainfo, uint16_t status, uint8_t tx_phy,
+			   uint8_t rx_phy)
 {
 	LOG_DBG("%s conn:%d tx_phy:%d rx_phy:%d", __func__, conidx, tx_phy, rx_phy);
 }
 
-static void on_subrate_updated(uint8_t conidx, uint32_t metainfo,
+static void on_subrate_updated(uint8_t conidx, uint32_t metainfo, uint16_t status,
 			       const gapc_le_subrate_t *p_subrate_params)
 {
 	LOG_DBG("%s conn:%d", __func__, conidx);

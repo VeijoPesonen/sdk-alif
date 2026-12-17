@@ -203,7 +203,7 @@ int bt_adv_data_init(void)
 	}
 
 	/* Wait for the callback to complete and allocate the buffer */
-	ret = k_sem_take(&adv_buf_sem, K_SECONDS(5));
+	ret = k_sem_take(&adv_buf_sem, K_SECONDS(10));
 	if (ret != 0) {
 		LOG_ERR("Timeout waiting for advertising data buffer allocation");
 		return -ETIMEDOUT;

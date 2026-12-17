@@ -134,11 +134,32 @@ static void on_name_get(uint8_t conidx, uint32_t metainfo, uint16_t token, uint1
 {
 }
 
+static void on_gapc_info(uint8_t conidx, uint8_t svc_type, uint8_t char_type, void *p_info)
+{
+	LOG_DBG("%s conn:%u svc:%u char:%u", __func__, conidx, svc_type, char_type);
+}
+
+static void on_gapc_get_info_req(uint8_t conidx, uint32_t metainfo, uint32_t token,
+				 uint8_t info_type)
+{
+	/* Mandatory gapc callback, not implemented yet: reject so the peer request
+	 * completes instead of hanging, and warn so the missing handling is visible. */
+	LOG_WRN("%s: unhandled GAP info request type %u (conn %u) - rejecting", __func__, info_type,
+		conidx);
+#if (HL_EAD)
+	if (info_type == GAPC_INFO_ENC_DATA_KEY_MATERIAL) {
+		gapc_le_get_enc_data_key_material_cfm(conidx, token, GAP_ERR_NOT_SUPPORTED, NULL);
+	}
+#endif
+}
+
 static const gapc_connection_info_cb_t gapc_con_inf_cbs = {
 	.disconnected = on_disconnection,
 	.name_get = on_name_get,
 	.appearance_get = on_appearance_get,
 	.appearance_set = on_appearance_set,
+	.cb_info = on_gapc_info,
+	.cb_get_info_req = on_gapc_get_info_req,
 	/* Other callbacks in this struct are optional */
 };
 
