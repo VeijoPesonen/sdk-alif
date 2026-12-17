@@ -106,6 +106,11 @@ struct audio_source_i2s {
 	bool drop_next_audio_block;
 	bool ping_pong_buffer;
 	bool started;
+	/*
+	 * Set before stopping I2S to gate the INT_RAMFUNC callback
+	 * from touching audio_queue->slab after the queue is freed.
+	 */
+	bool stop;
 };
 static struct audio_source_i2s audio_source;
 
@@ -259,6 +264,14 @@ INT_RAMFUNC static void on_i2s_complete(const struct device *dev, enum i2s_sync_
 	/* Capture timestamp before doing anything else to reduce jitter */
 	const uint32_t time_now = gapi_isooshm_dp_get_local_time();
 
+	/*
+	 * If stop is set, the audio_queue may already be freed. Bail out
+	 * before touching the slab.
+	 */
+	if (audio_source.stop) {
+		return;
+	}
+
 #if DT_NODE_EXISTS(GPIO_TEST0_NODE)
 	set_test_pin(&test_pin0, 1);
 #endif
@@ -373,6 +386,7 @@ void audio_source_i2s_start(void)
 	}
 
 	audio_source.started = true;
+	audio_source.stop = false;
 
 	/* Kick the I2S receive operation */
 	const uint32_t time_now = gapi_isooshm_dp_get_local_time();
@@ -387,9 +401,12 @@ void audio_source_i2s_stop(void)
 		return;
 	}
 
-	if (!audio_source.started) {
-		return;
-	}
+	/*
+	 * Set stop BEFORE disabling I2S so any in-flight
+	 * on_i2s_complete ISR bails out instead of touching audio_queue->slab
+	 * after the queue is freed.
+	 */
+	audio_source.stop = true;
 
 	i2s_sync_disable(audio_source.dev, I2S_DIR_RX);
 	audio_source.started = false;

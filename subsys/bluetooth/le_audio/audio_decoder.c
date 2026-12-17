@@ -184,6 +184,9 @@ INT_RAMFUNC static void audio_decoder_thread_func(void *p1, void *p2, void *p3)
 	uint32_t timestamp;
 	uint8_t bec_detect;
 
+	/* Take reference to audio_queue to prevent it from being freed while thread is active */
+	atomic_inc(&audio_queue->refcount);
+
 #if DT_NODE_EXISTS(GPIO_TEST0_NODE)
 	set_test_pin(&test_pin0, 0);
 #endif
@@ -199,9 +202,8 @@ INT_RAMFUNC static void audio_decoder_thread_func(void *p1, void *p2, void *p3)
 		audio = NULL;
 		ret = k_mem_slab_alloc(&audio_queue->slab, (void **)&audio, K_FOREVER);
 		if (ret || !audio) {
-			k_sleep(K_MSEC(2));
-			LOG_ERR("Failed to allocate audio block");
-			continue;
+			LOG_ERR("Failed to allocate audio block, err %d", ret);
+			break;
 		}
 
 		timestamp = 0;
@@ -365,13 +367,12 @@ decode_finalize:
 		audio->timestamp = timestamp;
 		audio->num_channels = (num_channels == (LEFT_CH + RIGHT_CH)) ? 2 : 1;
 
-		/* Push the audio data to queue */
-		ret = k_msgq_put(&audio_queue->msgq, (void **)&audio, K_FOREVER);
+		/* Push the audio data to queue (non-blocking, drop on full) */
+		ret = k_msgq_put(&audio_queue->msgq, (void **)&audio, K_NO_WAIT);
 		if (ret) {
-			k_sleep(K_MSEC(1));
-			LOG_ERR("Failed to push audio block to queue");
-			/* try again */
-			goto decode_finalize;
+			k_mem_slab_free(&audio_queue->slab, audio);
+			LOG_WRN("Audio queue full, dropping frame");
+			continue;
 		}
 
 		/* Notify I2S sink that it has a buffer available */
@@ -394,6 +395,9 @@ decode_finalize:
 	}
 
 	LOG_DBG("Decoder thread finished");
+
+	/* Release reference to audio_queue now that thread is exiting */
+	atomic_dec(&audio_queue->refcount);
 }
 
 struct audio_decoder *audio_decoder_create(struct audio_decoder_params const *const params)
@@ -657,7 +661,22 @@ int audio_decoder_delete(struct audio_decoder *decoder)
 		free(tmp);
 	}
 
-	audio_queue_delete(decoder->audio_queue);
+	audio_sink_i2s_stop();
+
+	/* Release decoder's reference to audio_queue */
+	struct audio_queue *queue = decoder->audio_queue;
+
+	decoder->audio_queue = NULL;
+
+	/* After thread join, only creator's ref should remain. Release it and delete. */
+	if (atomic_dec(&queue->refcount) == 1) {
+		audio_queue_delete(queue);
+	} else {
+		__ASSERT(false, "audio_queue refcount %ld after thread join",
+			 atomic_get(&queue->refcount));
+		LOG_ERR("audio_queue refcount %ld after thread join",
+			(long)atomic_get(&queue->refcount));
+	}
 
 	free(decoder);
 

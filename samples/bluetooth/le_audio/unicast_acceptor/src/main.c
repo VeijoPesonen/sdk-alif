@@ -8,10 +8,12 @@
  */
 #include <stdio.h>
 #include <zephyr/drivers/counter.h>
+#include <zephyr/drivers/hwinfo.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/settings/settings.h>
 #include <zephyr/sys/__assert.h>
+#include <zephyr/sys/reboot.h>
 
 #include <soc_common.h>
 
@@ -629,6 +631,8 @@ static int ble_stack_configure(uint8_t const role)
 
 int main(void)
 {
+	uint32_t reset_cause = 0;
+
 	LOG_INF("Alif Unicast Acceptor app started");
 
 	if (storage_load_bond_data() < 0) {
@@ -641,15 +645,23 @@ int main(void)
 	 * -EALREADY indicates a warm restart: the BLE host stack state in
 	 * __noinit memory survived the reset, so alif_ble_enable() re-created
 	 * the host thread without re-running the full init. This is the
-	 * expected path after a soft reset (e.g. PTS-driven reset between
-	 * test iterations). Treat it as success, same as le_periph_pm.
+	 * expected path after a soft reset. Treat it as success, same as le_periph_pm.
 	 */
-	if (ret && ret != -EALREADY) {
-		LOG_ERR("Failed to enable bluetooth, err %d", ret);
-		return ret;
+	if (ret && (ret != -EALREADY)) {
+		LOG_ERR("BLE enable failed (err %d), forcing cold reboot", ret);
+		power_mgr_log_flush();
+		sys_reboot(SYS_REBOOT_COLD);
 	}
 
 	if (ret == -EALREADY) {
+		if (hwinfo_get_reset_cause(&reset_cause) == 0) {
+			if (reset_cause & RESET_POR) {
+				__ASSERT(0, "Bluetooth stack can't be already initialized on cold boot");
+				power_mgr_log_flush();
+				sys_reboot(SYS_REBOOT_COLD);
+			}
+		}
+
 		LOG_INF("BLE warm restart (host stack state retained)");
 	} else {
 		LOG_DBG("BLE enabled");

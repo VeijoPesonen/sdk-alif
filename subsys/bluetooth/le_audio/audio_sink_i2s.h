@@ -44,4 +44,9 @@ void audio_sink_i2s_notify_buffer_available(void *param, uint32_t timestamp, uin
  */
 void audio_sink_i2s_apply_timing_correction(int32_t correction_us);
 
+/**
+ * @brief Stop the audio sink I2S and gate the ISR callback from touching audio_queue
+ */
+void audio_sink_i2s_stop(void);
+
 #endif /* _AUDIO_SINK_I2S_H */

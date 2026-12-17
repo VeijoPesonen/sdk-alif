@@ -179,6 +179,9 @@ INT_RAMFUNC static void audio_encoder_thread_func(void *p1, void *p2, void *p3)
 	/* Sequence number applied to each outging SDU clipped to uint16_t */
 	size_t sdu_seq = 0;
 
+	/* Take reference to audio_queue to prevent it from being freed while thread is active */
+	atomic_inc(&enc->audio_queue->refcount);
+
 #if DT_NODE_EXISTS(GPIO_TEST0_NODE)
 	set_test_pin(&test_pin0, 0);
 #endif
@@ -255,10 +258,10 @@ INT_RAMFUNC static void audio_encoder_thread_func(void *p1, void *p2, void *p3)
 			p_sdu->has_timestamp = !!capture_timestamp;
 			p_sdu->timestamp = capture_timestamp;
 
-			ret = k_msgq_put(&p_sdu_queue->msgq, &p_sdu, K_FOREVER);
+			ret = k_msgq_put(&p_sdu_queue->msgq, &p_sdu, K_NO_WAIT);
 			if (ret) {
 				k_mem_slab_free(&p_sdu_queue->slab, p_sdu);
-				LOG_ERR("Failed to put SDU to msgq, err %d", ret);
+				LOG_WRN("SDU queue %u full, dropping frame", iter);
 				continue;
 			}
 
@@ -288,6 +291,9 @@ INT_RAMFUNC static void audio_encoder_thread_func(void *p1, void *p2, void *p3)
 		set_test_pin(&test_pin1, 0);
 #endif
 	}
+
+	/* Release reference to audio_queue now that thread is exiting */
+	atomic_dec(&enc->audio_queue->refcount);
 }
 
 struct audio_encoder *audio_encoder_create(struct audio_encoder_params const *params)
@@ -578,6 +584,20 @@ int audio_encoder_delete(struct audio_encoder *encoder)
 	/* Join thread before freeing anything */
 	k_thread_join(&encoder->thread, K_FOREVER);
 
+	/* Release encoder's reference to audio_queue */
+	struct audio_queue *queue = encoder->audio_queue;
+	encoder->audio_queue = NULL;
+
+	/* After thread join, only creator's ref should remain. Release it and delete. */
+	if (atomic_dec(&queue->refcount) == 1) {
+		audio_queue_delete(queue);
+	} else {
+		__ASSERT(false, "audio_queue refcount %ld after thread join",
+			 atomic_get(&queue->refcount));
+		LOG_ERR("audio_queue refcount %ld after thread join",
+			(long)atomic_get(&queue->refcount));
+	}
+
 	for (size_t iter = 0; iter < ARRAY_SIZE(encoder->channel); iter++) {
 		iso_datapath_htoc_delete(encoder->channel[iter].iso_dp);
 		sdu_queue_delete(encoder->channel[iter].sdu_queue);
@@ -585,8 +605,6 @@ int audio_encoder_delete(struct audio_encoder *encoder)
 	}
 
 	free(encoder->lc3_scratch);
-
-	audio_queue_delete(encoder->audio_queue);
 
 	/* Free linked list of callbacks */
 	while (encoder->cb_list) {

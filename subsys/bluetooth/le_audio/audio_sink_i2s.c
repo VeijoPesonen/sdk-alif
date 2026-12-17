@@ -83,6 +83,11 @@ struct audio_sink_i2s {
 	struct audio_queue *audio_queue;
 	struct audio_block *current_block;
 	bool awaiting_buffer;
+	/*
+	 * Set before stopping I2S to gate the INT_RAMFUNC callback
+	 * from touching audio_queue->slab after the queue is freed.
+	 */
+	bool stop;
 
 	struct audio_i2s_timing timing;
 };
@@ -153,7 +158,16 @@ INT_RAMFUNC static void send_next_block(const struct device *dev, uint32_t const
 INT_RAMFUNC static void on_i2s_complete(const struct device *dev, enum i2s_sync_status status,
 					void *p_block)
 {
-	ARG_UNUSED(p_block);
+	/* Capture timestamp before doing anything else to reduce jitter */
+	uint32_t const time_now = gapi_isooshm_dp_get_local_time();
+
+	/*
+	 * If stop is set, the audio_queue may already be freed. Bail out
+	 * before touching the slab.
+	 */
+	if (audio_sink.stop) {
+		return;
+	}
 
 #if DT_NODE_EXISTS(GPIO_TEST0_NODE)
 	set_test_pin(&test_pin0, 0);
@@ -162,8 +176,6 @@ INT_RAMFUNC static void on_i2s_complete(const struct device *dev, enum i2s_sync_
 	set_test_pin(&test_pin1, 0);
 #endif
 
-	/* Capture timestamp before doing anything else to reduce jitter */
-	uint32_t const time_now = gapi_isooshm_dp_get_local_time();
 	struct audio_block *const block = audio_sink.current_block;
 
 	audio_sink.current_block = NULL;
@@ -231,6 +243,7 @@ int audio_sink_i2s_configure(const struct device *dev, struct audio_queue *audio
 
 	/* Flag that audio sink has not started yet */
 	audio_sink.awaiting_buffer = true;
+	audio_sink.stop = false;
 
 #if DT_NODE_EXISTS(GPIO_TEST0_NODE)
 	set_test_pin(&test_pin0, 0);
@@ -262,4 +275,19 @@ INT_RAMFUNC void audio_sink_i2s_notify_buffer_available(void *param, uint32_t co
 INT_RAMFUNC void audio_sink_i2s_apply_timing_correction(int32_t correction_us)
 {
 	audio_i2s_timing_apply_correction(&audio_sink.timing, correction_us);
+}
+
+void audio_sink_i2s_stop(void)
+{
+	/*
+	 * Set stop BEFORE disabling I2S so any in-flight
+	 * on_i2s_complete ISR bails out instead of touching audio_queue->slab
+	 * after the queue is freed.
+	 */
+	audio_sink.stop = true;
+	audio_sink.awaiting_buffer = false;
+
+	if (audio_sink.dev) {
+		i2s_sync_disable(audio_sink.dev, I2S_DIR_TX);
+	}
 }

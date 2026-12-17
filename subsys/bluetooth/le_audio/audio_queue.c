@@ -64,6 +64,8 @@ struct audio_queue *audio_queue_create(size_t const item_count, size_t const sam
 	hdr->item_count = item_count;
 	hdr->item_size = item_size;
 
+	atomic_set(&hdr->refcount, 1);  /* Initial ref for the creator */
+
 	return hdr;
 }
 

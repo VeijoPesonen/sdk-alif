@@ -172,6 +172,11 @@ struct audio_source_pdm {
 	bool drop_next_audio_block;
 	bool started;
 	bool thread_abort;
+	/*
+	 * Set before stopping DMIC to gate the INT_RAMFUNC callback
+	 * from touching audio_queue->slab after the queue is freed.
+	 */
+	bool stop;
 };
 
 static struct audio_source_pdm audio_source;
@@ -261,13 +266,22 @@ int configure_pdm_source(const struct device *pdm_dev, struct audio_queue *audio
 
 INT_RAMFUNC static void process_audio_block(void const *buffer, size_t const size)
 {
+	(void)size;
+
+	/*
+	 * If stop is set, the audio_queue may already be freed. Bail out
+	 * before touching the slab.
+	 */
+	if (audio_source.stop) {
+		return;
+	}
+
 #if DT_NODE_EXISTS(GPIO_TEST0_NODE)
 	set_test_pin(&test_pin0, 1);
 #endif
 
 	struct audio_block *p_audiobuf = NULL;
-	int ret =
-		k_mem_slab_alloc(&audio_source.audio_queue->slab, (void **)&p_audiobuf, K_NO_WAIT);
+	int ret = k_mem_slab_alloc(&audio_source.audio_queue->slab, (void **)&p_audiobuf, K_NO_WAIT);
 
 	if (ret || !p_audiobuf) {
 		/* No buffer available, just drop it */
@@ -485,6 +499,7 @@ void audio_source_pdm_start(void)
 	}
 
 	audio_source.started = true;
+	audio_source.stop = false;
 
 	LOG_DBG("PDM audio source started");
 }
@@ -511,6 +526,8 @@ void audio_source_pdm_stop(void)
 	LOG_DBG("Terminating PDM reader thread");
 
 	audio_source.thread_abort = true;
+
+	audio_source.stop = true;
 
 	/* Join thread before freeing anything */
 	k_thread_join(&audio_source.thread, K_FOREVER);

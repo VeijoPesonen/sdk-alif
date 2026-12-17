@@ -44,6 +44,7 @@ struct audio_queue {
 	size_t sampling_freq_hz;
 	struct k_mem_slab slab;
 	struct k_msgq msgq;
+	atomic_t refcount;
 	uint8_t buf[];
 };
 
